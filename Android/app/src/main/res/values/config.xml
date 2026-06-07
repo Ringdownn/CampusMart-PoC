@@ -1,0 +1,4 @@
+<resources>
+    <!-- 后端服务器地址 -->
+    <string name="base_url" translatable="false">http://121.199.0.158:8080</string>
+</resources>
