@@ -3,8 +3,8 @@ from transformers import CLIPModel, CLIPProcessor
 
 MODEL_NAME = "openai/clip-vit-base-patch32"
 
-# 本地存储路径（相对于项目根目录）
-LOCAL_MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "clip-vit-base-patch32")
+# Local model path used by the runtime service.
+LOCAL_MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "models", "clip-vit-base-patch32")
 
 
 def download_model():
