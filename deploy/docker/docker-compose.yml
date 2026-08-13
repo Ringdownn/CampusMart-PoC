@@ -5,7 +5,6 @@ services:
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      MYSQL_DATABASE: ${MYSQL_DATABASE}
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
       TZ: Asia/Shanghai
@@ -15,14 +14,15 @@ services:
       - --default-time-zone=+08:00
     volumes:
       - mysql-data:/var/lib/mysql
-      - "../../database generater/campusmart-build-database.sql:/docker-entrypoint-initdb.d/01-campusmart.sql:ro"
+      # The whole directory is mounted: 00-create-databases.sql runs first, then
+      # one file per service database, in filename order.
+      - "../../database generater/init:/docker-entrypoint-initdb.d:ro"
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
       interval: 10s
       timeout: 5s
       retries: 10
-    networks:
-      - campusmart
+    networks: [campusmart]
 
   redis:
     image: redis:7-alpine
@@ -36,8 +36,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    networks:
-      - campusmart
+    networks: [campusmart]
 
   rabbitmq:
     image: rabbitmq:3.12-management-alpine
@@ -53,8 +52,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    networks:
-      - campusmart
+    networks: [campusmart]
 
   nacos:
     image: nacos/nacos-server:v2.2.3-slim
@@ -67,8 +65,7 @@ services:
     volumes:
       - nacos-data:/home/nacos/data
       - nacos-logs:/home/nacos/logs
-    networks:
-      - campusmart
+    networks: [campusmart]
 
   minio:
     image: minio/minio:latest
@@ -80,8 +77,7 @@ services:
     command: ["server", "/data", "--console-address", ":9001"]
     volumes:
       - minio-data:/data
-    networks:
-      - campusmart
+    networks: [campusmart]
 
   minio-init:
     image: minio/mc:latest
@@ -102,100 +98,61 @@ services:
         done
         mc mb --ignore-existing "local/$$MINIO_BUCKET"
         mc anonymous set download "local/$$MINIO_BUCKET"
-    networks:
-      - campusmart
+    networks: [campusmart]
+
+  # ==================== 边缘网关 ====================
 
   gateway:
     build:
-      context: ../../server/gateway
+      context: ../nginx
       dockerfile: Dockerfile
     container_name: campusmart-gateway
     restart: unless-stopped
-    depends_on:
-      - nacos
-      - redis
-      - base-service
-      - message-service
-      - payment-service
-      - trade-service
-      - wallet-service
-      - search-engine
+    depends_on: [campusmart-api, message-service]
     ports:
       - "${GATEWAY_PORT}:8080"
     environment:
-      SERVER_PORT: 8080
-      SPRING_APPLICATION_NAME: gateway
       JWT_SECRET: ${JWT_SECRET}
-      SPRING_DATA_REDIS_HOST: redis
-      SPRING_DATA_REDIS_PORT: 6379
-      SPRING_CLOUD_NACOS_DISCOVERY_SERVER_ADDR: nacos:8848
-      SPRING_CLOUD_NACOS_DISCOVERY_NAMESPACE: ${NACOS_NAMESPACE}
-      SPRING_CLOUD_NACOS_CONFIG_ENABLED: "false"
-      SPRING_CLOUD_GATEWAY_ROUTES_0_ID: message-ws
-      SPRING_CLOUD_GATEWAY_ROUTES_0_URI: http://message-service:8083
-      SPRING_CLOUD_GATEWAY_ROUTES_0_PREDICATES_0: Path=/ws/**
-      SPRING_CLOUD_GATEWAY_ROUTES_1_ID: message-api
-      SPRING_CLOUD_GATEWAY_ROUTES_1_URI: http://message-service:8083
-      SPRING_CLOUD_GATEWAY_ROUTES_1_PREDICATES_0: Path=/app/messages/**
-      SPRING_CLOUD_GATEWAY_ROUTES_2_ID: search-query
-      SPRING_CLOUD_GATEWAY_ROUTES_2_URI: http://search-engine:5678
-      SPRING_CLOUD_GATEWAY_ROUTES_2_PREDICATES_0: Path=/api/query,/api/index,/api/index/**
-      SPRING_CLOUD_GATEWAY_ROUTES_3_ID: search-legacy
-      SPRING_CLOUD_GATEWAY_ROUTES_3_URI: http://search-engine:5678
-      SPRING_CLOUD_GATEWAY_ROUTES_3_PREDICATES_0: Path=/api/search/**
-      SPRING_CLOUD_GATEWAY_ROUTES_3_FILTERS_0: RewritePath=/api/search/(?<segment>.*), /api/$${segment}
-      SPRING_CLOUD_GATEWAY_ROUTES_4_ID: payment-service
-      SPRING_CLOUD_GATEWAY_ROUTES_4_URI: http://payment-service:8092
-      SPRING_CLOUD_GATEWAY_ROUTES_4_PREDICATES_0: Path=/app/alipay/**,/app/payments/**,/app/orders/*/pay/alipay,/internal/alipay/**,/internal/payments/**
-      SPRING_CLOUD_GATEWAY_ROUTES_5_ID: trade-service
-      SPRING_CLOUD_GATEWAY_ROUTES_5_URI: http://trade-service:8091
-      SPRING_CLOUD_GATEWAY_ROUTES_5_PREDICATES_0: Path=/app/orders,/app/orders/**
-      SPRING_CLOUD_GATEWAY_ROUTES_6_ID: wallet-service
-      SPRING_CLOUD_GATEWAY_ROUTES_6_URI: http://wallet-service:8093
-      SPRING_CLOUD_GATEWAY_ROUTES_6_PREDICATES_0: Path=/app/wallet,/app/wallet/**
-      SPRING_CLOUD_GATEWAY_ROUTES_7_ID: base-service
-      SPRING_CLOUD_GATEWAY_ROUTES_7_URI: lb://base-service
-      SPRING_CLOUD_GATEWAY_ROUTES_7_PREDICATES_0: Path=/app/**
-    networks:
-      - campusmart
+      GATEWAY_IP_ALLOWLIST: ${GATEWAY_IP_ALLOWLIST:-}
+      GATEWAY_IP_BLOCKLIST: ${GATEWAY_IP_BLOCKLIST:-}
+    networks: [campusmart]
 
-  base-service:
+  # ==================== BFF ====================
+
+  campusmart-api:
     build:
-      context: ../../server/base-service
-      dockerfile: Dockerfile
-    container_name: campusmart-base-service
+      context: ../../server
+      dockerfile: campusmart_api/Dockerfile
+    container_name: campusmart-api
+    restart: unless-stopped
+    depends_on: [nacos]
+    environment:
+      PORT: 8888
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+    networks: [campusmart]
+
+  # ==================== 业务服务 ====================
+
+  user-service:
+    build:
+      context: ../../server
+      dockerfile: user-service/Dockerfile
+    container_name: campusmart-user-service
     restart: unless-stopped
     depends_on:
-      mysql:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
-      nacos:
-        condition: service_started
-      search-engine:
-        condition: service_started
+      nacos: {condition: service_started}
+      redis: {condition: service_healthy}
+      minio-init: {condition: service_completed_successfully}
     environment:
-      SERVER_PORT: 8081
-      SPRING_APPLICATION_NAME: base-service
-      JWT_SECRET: ${JWT_SECRET}
-      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      SPRING_RABBITMQ_HOST: rabbitmq
-      SPRING_RABBITMQ_PORT: 5672
-      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER}
-      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
-      SPRING_DATA_REDIS_HOST: redis
-      SPRING_DATA_REDIS_PORT: 6379
-      SPRING_CLOUD_NACOS_DISCOVERY_SERVER_ADDR: nacos:8848
-      SPRING_CLOUD_NACOS_DISCOVERY_NAMESPACE: ${NACOS_NAMESPACE}
-      SPRING_CLOUD_NACOS_CONFIG_ENABLED: "false"
-      MYBATIS_PLUS_MAPPER_LOCATIONS: classpath*:mapper/*.xml
+      PORT: 9001
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      REDIS_ADDR: redis:6379
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
@@ -206,120 +163,146 @@ services:
       ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}
       ALIYUN_SMS_ENDPOINT: ${ALIYUN_SMS_ENDPOINT:-dypnsapi.aliyuncs.com}
       ALIYUN_SMS_REGION: ${ALIYUN_SMS_REGION:-cn-shanghai}
-      ALIYUN_SMS_SIGN_NAME: ${ALIYUN_SMS_SIGN_NAME:-速通互联验证码}
-      ALIYUN_SMS_TEMPLATE_CODE: ${ALIYUN_SMS_TEMPLATE_CODE:-100001}
-      RABBITMQ_HOST: rabbitmq
-      RABBITMQ_PORT: 5672
-      RABBITMQ_USERNAME: ${RABBITMQ_USER}
-      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
-    networks:
-      - campusmart
+      ALIYUN_SMS_SIGN_NAME: ${ALIYUN_SMS_SIGN_NAME:-}
+      ALIYUN_SMS_TEMPLATE_CODE: ${ALIYUN_SMS_TEMPLATE_CODE:-}
+    networks: [campusmart]
 
-  message-service:
+  goods-service:
     build:
-      context: ../../server/message-service-go
-      dockerfile: Dockerfile
-    container_name: campusmart-message-service
+      context: ../../server
+      dockerfile: goods-service/Dockerfile
+    container_name: campusmart-goods-service
     restart: unless-stopped
     depends_on:
-      mysql:
-        condition: service_healthy
-      nacos:
-        condition: service_started
-      minio-init:
-        condition: service_completed_successfully
+      nacos: {condition: service_started}
+      rabbitmq: {condition: service_healthy}
+      minio-init: {condition: service_completed_successfully}
     environment:
-      PORT: 8083
-      MESSAGE_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/${MYSQL_DATABASE}?charset=utf8mb4&parseTime=True&loc=Local
+      PORT: 9002
       NACOS_SERVER_ADDR: nacos:8848
       NACOS_NAMESPACE: ${NACOS_NAMESPACE}
       NACOS_GROUP: ${NACOS_GROUP}
-      NACOS_REGISTER_ENABLED: "false"
-      NACOS_EPHEMERAL: "false"
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
       MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
       MINIO_BUCKET: ${MINIO_BUCKET}
-      APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL:-http://10.173.149.231:8080}
-    networks:
-      - campusmart
+      APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL}
+    networks: [campusmart]
 
-  payment-service:
+  notification-service:
     build:
-      context: ../../server/payment-service
-      dockerfile: Dockerfile
-    container_name: campusmart-payment-service
+      context: ../../server
+      dockerfile: notification-service/Dockerfile
+    container_name: campusmart-notification-service
+    restart: unless-stopped
+    depends_on: [nacos]
+    environment:
+      PORT: 9003
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+    networks: [campusmart]
+
+  message-service:
+    build:
+      context: ../../server
+      dockerfile: message-service/Dockerfile
+    container_name: campusmart-message-service
     restart: unless-stopped
     depends_on:
-      mysql:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
+      nacos: {condition: service_started}
+      redis: {condition: service_healthy}
     environment:
-      PORT: 8092
-      PAYMENT_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/${MYSQL_DATABASE}?charset=utf8mb4&parseTime=True&loc=Local
-      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
-      JWT_SECRET: ${JWT_SECRET}
-      ALIPAY_APP_ID: ${ALIPAY_APP_ID}
-      ALIPAY_NOTIFY_URL: ${ALIPAY_NOTIFY_URL:-http://localhost:8080/app/payments/alipay/notify}
-      ALIPAY_APP_PRIVATE_KEY: ${ALIPAY_APP_PRIVATE_KEY}
-      ALIPAY_PUBLIC_KEY: ${ALIPAY_PUBLIC_KEY}
-      ALIPAY_IS_PRODUCTION: ${ALIPAY_IS_PRODUCTION:-false}
-    networks:
-      - campusmart
+      # 双 server：Kitex 跑 9004 提供 RPC，Hertz 跑 8083 承载 /ws 长连接。
+      PORT: 9004
+      WS_PORT: 8083
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      # WS 消息跨实例广播用；留空则退化为单实例模式。
+      REDIS_ADDR: redis:6379
+    networks: [campusmart]
 
   trade-service:
     build:
-      context: ../../server/trade-service
-      dockerfile: Dockerfile
+      context: ../../server
+      dockerfile: trade-service/Dockerfile
     container_name: campusmart-trade-service
     restart: unless-stopped
     depends_on:
-      mysql:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
-      payment-service:
-        condition: service_started
+      nacos: {condition: service_started}
+      rabbitmq: {condition: service_healthy}
     environment:
-      PORT: 8091
-      TRADE_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/${MYSQL_DATABASE}?charset=utf8mb4&parseTime=True&loc=Local
+      PORT: 9005
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
-      PAYMENT_SERVICE_URL: http://payment-service:8092
-      JWT_SECRET: ${JWT_SECRET}
       PAY_TIMEOUT_MINUTES: ${PAY_TIMEOUT_MINUTES:-15}
-    networks:
-      - campusmart
+    networks: [campusmart]
+
+  payment-service:
+    build:
+      context: ../../server
+      dockerfile: payment-service/Dockerfile
+    container_name: campusmart-payment-service
+    restart: unless-stopped
+    depends_on:
+      nacos: {condition: service_started}
+      rabbitmq: {condition: service_healthy}
+    environment:
+      PORT: 9006
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      ALIPAY_APP_ID: ${ALIPAY_APP_ID}
+      ALIPAY_NOTIFY_URL: ${ALIPAY_NOTIFY_URL}
+      ALIPAY_APP_PRIVATE_KEY: ${ALIPAY_APP_PRIVATE_KEY}
+      ALIPAY_PUBLIC_KEY: ${ALIPAY_PUBLIC_KEY}
+      ALIPAY_IS_PRODUCTION: ${ALIPAY_IS_PRODUCTION:-false}
+    networks: [campusmart]
 
   wallet-service:
     build:
-      context: ../../server/wallet-service
-      dockerfile: Dockerfile
+      context: ../../server
+      dockerfile: wallet-service/Dockerfile
     container_name: campusmart-wallet-service
     restart: unless-stopped
     depends_on:
-      mysql:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
+      nacos: {condition: service_started}
+      rabbitmq: {condition: service_healthy}
     environment:
-      PORT: 8093
-      WALLET_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/${MYSQL_DATABASE}?charset=utf8mb4&parseTime=True&loc=Local
+      PORT: 9007
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
-      JWT_SECRET: ${JWT_SECRET}
-    networks:
-      - campusmart
+    networks: [campusmart]
 
-  search-engine:
+  search-service:
     build:
-      context: ../../server/search-engine
-      dockerfile: Dockerfile
-    container_name: campusmart-search-engine
+      context: ../../server
+      dockerfile: search-service/Dockerfile
+    container_name: campusmart-search-service
     restart: unless-stopped
     depends_on:
-      redis:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
+      nacos: {condition: service_started}
+      redis: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
     environment:
+      PORT: 9008
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USERNAME: ${RABBITMQ_USER}
@@ -328,9 +311,139 @@ services:
       ALIBABA_CLOUD_ACCESS_KEY_ID: ${ALIBABA_CLOUD_ACCESS_KEY_ID:-}
       ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}
     volumes:
-      - ../../server/search-engine/data:/root/data
-    networks:
-      - campusmart
+      # LevelDB index shards live outside the container so they survive a rebuild.
+      - search-data:/app/data
+    networks: [campusmart]
+
+  # ==================== 存储服务 ====================
+
+  user-storage:
+    build:
+      context: ../../server
+      dockerfile: user-storage/Dockerfile
+    container_name: campusmart-user-storage
+    restart: unless-stopped
+    depends_on:
+      mysql: {condition: service_healthy}
+      nacos: {condition: service_started}
+    environment:
+      PORT: 9101
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      USER_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/campusmart_user?charset=utf8mb4&parseTime=True&loc=Local
+    networks: [campusmart]
+
+  goods-storage:
+    build:
+      context: ../../server
+      dockerfile: goods-storage/Dockerfile
+    container_name: campusmart-goods-storage
+    restart: unless-stopped
+    depends_on:
+      mysql: {condition: service_healthy}
+      nacos: {condition: service_started}
+    environment:
+      PORT: 9102
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      GOODS_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/campusmart_goods?charset=utf8mb4&parseTime=True&loc=Local
+    networks: [campusmart]
+
+  notification-storage:
+    build:
+      context: ../../server
+      dockerfile: notification-storage/Dockerfile
+    container_name: campusmart-notification-storage
+    restart: unless-stopped
+    depends_on:
+      mysql: {condition: service_healthy}
+      nacos: {condition: service_started}
+    environment:
+      PORT: 9103
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      NOTIFICATION_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/campusmart_notification?charset=utf8mb4&parseTime=True&loc=Local
+    networks: [campusmart]
+
+  message-storage:
+    build:
+      context: ../../server
+      dockerfile: message-storage/Dockerfile
+    container_name: campusmart-message-storage
+    restart: unless-stopped
+    depends_on:
+      mysql: {condition: service_healthy}
+      nacos: {condition: service_started}
+    environment:
+      PORT: 9104
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      MESSAGE_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/campusmart_message?charset=utf8mb4&parseTime=True&loc=Local
+    networks: [campusmart]
+
+  trade-storage:
+    build:
+      context: ../../server
+      dockerfile: trade-storage/Dockerfile
+    container_name: campusmart-trade-storage
+    restart: unless-stopped
+    depends_on:
+      mysql: {condition: service_healthy}
+      nacos: {condition: service_started}
+    environment:
+      PORT: 9105
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      TRADE_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/campusmart_trade?charset=utf8mb4&parseTime=True&loc=Local
+    networks: [campusmart]
+
+  payment-storage:
+    build:
+      context: ../../server
+      dockerfile: payment-storage/Dockerfile
+    container_name: campusmart-payment-storage
+    restart: unless-stopped
+    depends_on:
+      mysql: {condition: service_healthy}
+      nacos: {condition: service_started}
+    environment:
+      PORT: 9106
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      PAYMENT_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/campusmart_payment?charset=utf8mb4&parseTime=True&loc=Local
+    networks: [campusmart]
+
+  wallet-storage:
+    build:
+      context: ../../server
+      dockerfile: wallet-storage/Dockerfile
+    container_name: campusmart-wallet-storage
+    restart: unless-stopped
+    depends_on:
+      mysql: {condition: service_healthy}
+      nacos: {condition: service_started}
+    environment:
+      PORT: 9107
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE}
+      NACOS_GROUP: ${NACOS_GROUP}
+      NACOS_REGISTER_ENABLED: ${NACOS_REGISTER_ENABLED:-true}
+      WALLET_DB_DSN: root:${MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/campusmart_wallet?charset=utf8mb4&parseTime=True&loc=Local
+    networks: [campusmart]
+
+  # ==================== AI（未改动）====================
 
   ai-tagging:
     build:
@@ -339,8 +452,7 @@ services:
     container_name: campusmart-ai-tagging
     restart: unless-stopped
     depends_on:
-      rabbitmq:
-        condition: service_healthy
+      rabbitmq: {condition: service_healthy}
     environment:
       API_HOST: 0.0.0.0
       API_PORT: 8080
@@ -351,8 +463,7 @@ services:
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
     volumes:
       - ../../server/ai-tagging/data:/app/data
-    networks:
-      - campusmart
+    networks: [campusmart]
 
 networks:
   campusmart:
@@ -365,3 +476,4 @@ volumes:
   nacos-data:
   nacos-logs:
   minio-data:
+  search-data:

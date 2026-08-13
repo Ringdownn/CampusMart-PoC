@@ -4,6 +4,9 @@ target/
 *.war
 *.ear
 
+# Go 构建产物
+output/
+
 # IDE配置文件（IDEA/Eclipse/VSCode）
 .idea/
 *.iml
@@ -21,10 +24,15 @@ target/
 .env
 .env.local
 config/application-*.yml
+# 例外：下面这些是不含密钥的服务运行配置，需要入库
 !deploy/docker/docker-compose.yml
+!server/*/conf/*.yml
 
 # 日志和临时文件
-logs/
+# 只忽略仓库根目录的 logs/ 和各服务运行时产生的 log/，
+# 不要误伤 server/pkg/logs 这类源码目录。
+/logs/
+log/
 *.log
 tmp/
 temp/
@@ -32,8 +40,8 @@ temp/
 *.cache
 
 # 系统文件
-.DS_Store  # Mac系统
-Thumbs.db  # Windows系统
+.DS_Store
+Thumbs.db
 
 # 本地面试资料
 面试文档.md

@@ -1,0 +1,21 @@
+go 1.22
+
+use (
+	./pkg
+	./campusmart_api
+	./user-storage
+	./user-service
+	./goods-storage
+	./goods-service
+	./notification-storage
+	./notification-service
+	./message-storage
+	./message-service
+	./trade-storage
+	./trade-service
+	./payment-storage
+	./payment-service
+	./wallet-storage
+	./wallet-service
+	./search-service
+)

@@ -1,0 +1,10 @@
+Address: ":9104"
+EnableDebugServer: false
+Log:
+  Dir: log
+  Loggers:
+    - Name: default
+      Level: info
+      Outputs:
+        - File
+        - Console
